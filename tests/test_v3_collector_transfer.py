@@ -75,9 +75,10 @@ def v3(monkeypatch):
     for name in [n for n in sys.modules if n == PKG or n.startswith(PKG + ".")]:
         monkeypatch.delitem(sys.modules, name)
     module(PKG, __path__=[])
-    module(f"{PKG}.nodes", __path__=[])
+    module(f"{PKG}.nodes", __path__=[str(ROOT / "nodes")])
     module(f"{PKG}.utils", __path__=[])
     module(f"{PKG}.nodes.utilities")
+    module(f"{PKG}.nodes.prompt", DistributedGGUFGenerate=object, DistributedPromptFields=object)
     module(f"{PKG}.nodes.distributed_upscale", UltimateSDUpscaleDistributed=object)
     module(f"{PKG}.nodes.collector", DistributedCollectorNode=CollectorRuntime,
            PER_GPU_OUTPUT_NAMES=PER_GPU_OUTPUT_NAMES)
@@ -101,6 +102,75 @@ def v3(monkeypatch):
     spec.loader.exec_module(mod)
     mod._TestRuntime = CollectorRuntime
     return mod, codec, calls
+
+
+def test_scalar_schemas_correspond_by_index_and_name(v3):
+    mod, _, _ = v3
+    pack = mod.DistributedPackValues.define_schema()
+    unpack = mod.DistributedUnpackValues.define_schema()
+    expected = [(f"{prefix}_{i}", kind)
+                for prefix, kind in (("string", "String"), ("int", "Int"),
+                                     ("float", "Float"), ("bool", "Boolean"))
+                for i in range(1, 4)]
+    assert mod.DistributedPackValues in mod.NODES and mod.DistributedUnpackValues in mod.NODES
+    assert [(field.id, field.kind) for field in pack.inputs] == expected
+    assert all(field.kwargs["optional"] and field.kwargs["force_input"] for field in pack.inputs)
+    assert [(field.id, field.kind) for field in unpack.outputs] == expected
+    assert all(field.kwargs["is_output_list"] for field in unpack.outputs)
+    assert pack.outputs[0].kind == unpack.inputs[0].kind == "Image"
+    assert pack.outputs[0].kwargs["display_name"] == unpack.inputs[0].id == "packed_values"
+
+
+def test_scalars_round_trip_for_multiple_participants(v3):
+    torch = pytest.importorskip("torch")
+    mod, _, _ = v3
+    pack = mod.DistributedPackValues.execute
+    text = "こんにちは\n🪻\0"
+    first = pack(string_1=text, int_1=2**64 - 1, int_2=-(2**63), float_1=1.2e-40, bool_3=True)[1][0]
+    second = pack(string_3="a" * 1234, int_3=-3, float_2=-1.05, bool_1=True)[1][0]
+    result = mod.DistributedUnpackValues.execute(torch.cat([first, second]))[1]
+    assert result == ([text, ""], ["", ""], ["", "a" * 1234],
+                      [2**64 - 1, 0], [-(2**63), 0], [0, -3],
+                      [1.2e-40, 0.0], [0.0, -1.05], [0.0, 0.0],
+                      [False, True], [False, False], [True, False])
+
+
+@pytest.mark.parametrize("inputs", [
+    {"int_1": True}, {"int_2": 2**64}, {"int_3": -(2**63) - 1},
+    {"float_1": float("inf")}, {"float_3": float("nan")}, {"bool_2": 0},
+    {"string_1": ["nested"]}, {"string_2": "A" * 100000}, {"string_1": "字" * 40000},
+], ids=["bool-as-int", "overflow", "underflow", "infinity", "nan", "wrong-bool",
+        "nested", "text-limit", "utf8-limit"])
+def test_invalid_or_oversized_values_rejected(v3, inputs):
+    pytest.importorskip("torch")
+    with pytest.raises(ValueError):
+        v3[0].DistributedPackValues.execute(**inputs)
+
+
+def test_unpack_rejects_bad_data_in_any_frame(v3):
+    torch = pytest.importorskip("torch")
+    mod, _, _ = v3
+    valid = mod.DistributedPackValues.execute(string_2="plain text")[1][0]
+    corrupted = valid.clone()
+    corrupted[0, 0, 6, 0] = 0.0
+    for batch in (valid[0], valid[:0], valid[:, :-1], valid.byte(),
+                  valid.expand(257, -1, -1, -1), torch.zeros_like(valid), torch.cat([valid, corrupted])):
+        with pytest.raises(ValueError, match="exact"):
+            mod.DistributedUnpackValues.execute(batch)
+
+
+def test_unpack_rejects_malformed_payload_with_valid_checksum(v3):
+    import struct
+    import zlib
+
+    torch = pytest.importorskip("torch")
+    mod, _, _ = v3
+    for payload in (b"\xff", b"[]", b'["","","",true,0,0,0.0,0.0,0.0,false,false,false]'):
+        frame = mod.DistributedPackValues.execute()[1][0]
+        data = struct.pack(">4sI", b"CDV1", zlib.crc32(payload)) + payload
+        frame.zero_().view(-1)[:len(data)] = torch.tensor(list(data)) / 255
+        with pytest.raises(ValueError):
+            mod.DistributedUnpackValues.execute(frame)
 
 
 def test_registered_collector_schema_exposes_optional_transfer_inputs(v3):

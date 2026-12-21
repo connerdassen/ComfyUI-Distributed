@@ -45,6 +45,31 @@ except ImportError:
 WORKER_WS_MAX_MSG_SIZE = 100 * 1024 * 1024
 
 
+@server.PromptServer.instance.routes.get("/distributed/worker_proxy/{worker_id}/prompt")
+@server.PromptServer.instance.routes.post("/distributed/worker_proxy/{worker_id}/interrupt")
+@server.PromptServer.instance.routes.post("/distributed/worker_proxy/{worker_id}/distributed/clear_memory")
+async def proxy_worker_control(request):
+    """Same-origin controls for workers only the master can reach."""
+    worker = next((w for w in load_config().get("workers", [])
+                   if str(w["id"]) == request.match_info["worker_id"]
+                   and w.get("proxy_controls") is True and w.get("type") != "serverless"), None)
+    if not worker:
+        raise web.HTTPNotFound()
+    # Do not forward browser headers, cookies, arbitrary paths or redirect responses.
+    endpoint = {"prompt": "/prompt", "interrupt": "/interrupt",
+                "clear_memory": "/distributed/clear_memory"}[request.path.rsplit("/", 1)[-1]]
+    session = await get_client_session()
+    try:
+        async with session.request(request.method, build_worker_url(worker, endpoint),
+                                   allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10)) as response:
+            if not 200 <= response.status < 300:
+                raise web.HTTPBadGateway()
+            return web.Response(body=await response.read(), content_type="application/json",
+                                headers={"Cache-Control": "no-store"})
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        raise web.HTTPServiceUnavailable(text="Worker unavailable") from None
+
+
 @server.PromptServer.instance.routes.get("/distributed/worker_ws")
 async def worker_ws_endpoint(request):
     """WebSocket endpoint for worker prompt dispatch."""

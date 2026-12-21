@@ -216,6 +216,9 @@ export function getWorkerUrl(extension, worker, endpoint = "") {
     if (worker?.type === "serverless") {
         return null;
     }
+    if (worker?.proxy_controls === true) {
+        return window.location.origin + "/distributed/worker_proxy/" + encodeURIComponent(worker.id) + endpoint;
+    }
     return buildWorkerUrl(worker, endpoint, window.location);
 }
 

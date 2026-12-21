@@ -1,3 +1,7 @@
+## Worker model catalogs
+
+This fork of [ComfyUI-Distributed](https://github.com/robertvoy/ComfyUI-Distributed) adds worker-configured dropdowns to **Distributed Model Name**, optional GGUF prompt generation and typed preview values. [Configure a worker and select models](docs/worker-models.md).
+
 <div align="center">
 <img width="250" src="https://github.com/user-attachments/assets/533bb98d-0c4a-499f-9bca-5c937e361087" />
 <br><br>
@@ -65,13 +69,14 @@ ComfyUI Distributed supports four types of workers:
 
 ## Installation
 
-1. **Clone this repository** into your ComfyUI custom nodes directory:
+1. **Install this fork** in the custom nodes directory on each machine. Exclude browser tests from the running UI.
    ```bash
-   git clone https://github.com/robertvoy/ComfyUI-Distributed.git
+   git clone https://github.com/connerdassen/ComfyUI-Distributed.git
+   git -C ComfyUI-Distributed sparse-checkout set --no-cone '/*' '!/web/tests/'
    ```
    
 2. **Restart ComfyUI**
-   - If you'll be using remote/cloud workers, add `--enable-cors-header` to your launch arguments on the master
+   - For a private worker reachable through the master, see [same-origin controls](docs/worker-models.md#how-data-travels).
 
 3. Read the [setup guide](/docs/worker-setup-guides.md) for adding workers
 
@@ -182,7 +187,7 @@ Use **Distributed Value** when you want per-worker overrides (for example, diffe
 | **Ultimate SD Upscale Distributed** | Distributes upscale tiles across workers |
 | **Image Batch Divider** | Splits image batches for multi-GPU output |
 | **Audio Segment Divider** | Splits an audio waveform into up to ten sequential time segments |
-| **Distributed Model Name** | Passes model paths to workers, enabling workflows to use models not present on the master in orchestrator-only mode |
+| **Distributed Model Name** | Select a [worker model](docs/worker-models.md) by category or enter a relative path |
 | **Distributed Empty Image** | Produces an empty IMAGE batch used when the master delegates all work |
 | **Distributed Image List Start** | Turns an image list or batch into one job per image, scheduled to the next available participant; mask and value inputs are shared across images or paired one per image |
 | **Distributed Image List End** | Closes the paired region and returns images, masks, and texts as lists in the original input order |

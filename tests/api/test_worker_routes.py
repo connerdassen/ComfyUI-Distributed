@@ -7,7 +7,7 @@ import types
 import unittest
 from collections import deque
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 class _FakeResponse:
@@ -348,6 +348,27 @@ class WebsocketExecutionTargetTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerRoutesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_proxy_is_opt_in_and_does_not_forward_browser_data(self):
+        req = _FakeRequest(match_info={"worker_id": "w"})
+        req.path, req.method = "/api/distributed/worker_proxy/w/prompt", "GET"
+        config = {"workers": [{"id": "w", "port": 8189}]}
+        session = MagicMock()
+        response = session.request.return_value.__aenter__.return_value
+        response.status, response.read = 200, AsyncMock(return_value=b"{}")
+        web = types.SimpleNamespace(HTTPNotFound=LookupError, Response=types.SimpleNamespace)
+        with patch.object(worker_routes, "load_config", return_value=config), \
+             patch.object(worker_routes, "web", web), \
+             patch.object(worker_routes, "get_client_session", return_value=session):
+            with self.assertRaises(LookupError):
+                await worker_routes.proxy_worker_control(req)
+            session.request.assert_not_called()
+            config["workers"][0]["proxy_controls"] = True
+            result = await worker_routes.proxy_worker_control(req)
+        self.assertEqual(result.body, b"{}")
+        self.assertEqual(session.request.call_args.args, ("GET", "http://localhost:8189/prompt"))
+        self.assertEqual(set(session.request.call_args.kwargs), {"allow_redirects", "timeout"})
+        self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
+
     async def test_network_info_reports_actual_master_and_available_ports(self):
         with patch.object(worker_routes, "_get_cuda_info", return_value=(0, 1, 4)), \
              patch.object(worker_routes, "get_network_ips", return_value=["127.0.0.1"]), \

@@ -23,6 +23,7 @@ comfy.cli_args.args.cpu = True
 comfy.cli_args.args.disable_assets = True
 from app.assets.manager import default_asset_manager
 from comfy_api.v0_0_2 import io
+from comfy.samplers import KSampler
 import execution
 import nodes
 import server
@@ -51,7 +52,8 @@ ADDED_OUTPUTS = {
 # Nodes added after the V1 baseline; not part of saved-workflow contracts.
 # DistributedWorkerSink is internal (dev-only) and only inserted by the master.
 ADDED_NODES = {'DistributedWorkerSink', 'DistributedImageListStart', 'DistributedImageListEnd',
-               'DistributedImageListGetValue'}
+               'DistributedImageListGetValue', 'DistributedPackValues', 'DistributedUnpackValues',
+               'DistributedGGUFGenerate', 'DistributedPromptFields'}
 
 
 def normalized_input(value):
@@ -79,6 +81,17 @@ async def map_node(cls, values, extra=None):
         return asyncio.run(execution._async_map_node_over_list(
             'v3-acceptance', 'probe', cls, prepared, cls.FUNCTION, v3_data=hidden))
     return await asyncio.to_thread(run)
+
+
+async def execute_graph(prompt_server, asset_manager, graph, prompt_id, outputs):
+    executor = execution.PromptExecutor(
+        prompt_server, cache_args={'ram': 0, 'ram_inactive': 0}, asset_manager=asset_manager)
+    run = await asyncio.to_thread(executor.execute, graph, prompt_id, {}, outputs)
+    # Older ComfyUI stores results on the executor. Newer versions return a PromptRun.
+    if run is None:
+        run = executor
+    assert run.success, run.status_messages
+    return run.history_result
 
 
 def check_saved_workflows(mapping):
@@ -117,12 +130,18 @@ async def check_execution(mapping, module, prompt_server, asset_manager):
                             {'default_value': '4', 'worker_values': values,
                              'is_worker': True, 'worker_id': 'worker_2'})
     assert result[0].result == (17,)
+    packed = await map_node(mapping['DistributedPackValues'], {'string_1': 'hello', 'int_2': 64})
+    collected = await map_node(mapping['DistributedCollector'],
+                               {'images': packed[0].result[0], 'load_balance': False,
+                                'pass_through': True, 'transfer_format': 'exact'})
+    unpacked = await map_node(mapping['DistributedUnpackValues'], {'packed_values': collected[0].result[0]})
+    assert unpacked[0].result[:6] == (['hello'], [''], [''], [0], [64], [0])
     metadata = {'workflow': {'nodes': [{'id': 'probe', 'widgets_values': []}]}}
     result = await map_node(mapping['DistributedModelName'], {'text': 'model.ckpt'},
                             {'extra_pnginfo': metadata})
     assert result[0].result == ('model.ckpt',)
     assert result[0].ui == {'text': ['model.ckpt']}
-    assert metadata['workflow']['nodes'][0]['widgets_values'] == [['model.ckpt']]
+    assert metadata['workflow']['nodes'][0]['widgets_values'] == ['model.ckpt']
     result = await map_node(mapping['DistributedEmptyImage'],
                             {'height': 8, 'width': 8, 'channels': 3})
     empty = result[0].result[0]
@@ -219,14 +238,9 @@ async def check_execution(mapping, module, prompt_server, asset_manager):
     enum_errors = [error['extra_info']['input_name'] for error in errors if error['type'] == 'value_not_in_list']
     assert {'sampler_name', 'scheduler'} <= set(enum_errors), errors
     import folder_paths
-    scratch = Path(os.environ.get('TMPDIR', Path.home() / '.hermes/cache/scratch'))
-    with tempfile.TemporaryDirectory(prefix='v3-preview-', dir=scratch) as temp:
+    with tempfile.TemporaryDirectory(prefix='v3-preview-') as temp:
         with patch.object(folder_paths, 'temp_directory', temp):
-            executor = execution.PromptExecutor(
-                prompt_server, cache_args={'ram': 0, 'ram_inactive': 0}, asset_manager=asset_manager)
-            await asyncio.to_thread(executor.execute, graph, 'v3-graph', {}, valid[2])
-            assert executor.success, executor.status_messages
-            history = executor.history_result
+            history = await execute_graph(prompt_server, asset_manager, graph, 'v3-graph', valid[2])
             record = history['outputs']['4']['images'][0]
             preview = Path(temp) / record.get('subfolder', '') / record['filename']
             with Image.open(preview) as image:
@@ -248,16 +262,13 @@ async def check_execution(mapping, module, prompt_server, asset_manager):
     def record_run(self, **kwargs):
         collected.append(kwargs['images'])
         return (kwargs['images'][0], None)
-    with tempfile.TemporaryDirectory(prefix='v3-sink-', dir=scratch) as temp:
+    with tempfile.TemporaryDirectory(prefix='v3-sink-') as temp:
         with patch.object(folder_paths, 'temp_directory', temp), patch.object(collector_runtime, 'run', record_run):
-            executor = execution.PromptExecutor(
-                prompt_server, cache_args={'ram': 0, 'ram_inactive': 0}, asset_manager=asset_manager)
-            await asyncio.to_thread(executor.execute, sink_graph, 'v3-sink', {}, valid[2])
-            assert executor.success, executor.status_messages
+            history = await execute_graph(prompt_server, asset_manager, sink_graph, 'v3-sink', valid[2])
             assert len(collected) == 1 and collected[0][0].shape == (4, 8, 8, 3), collected
             assert list(Path(temp).rglob('*')) == [], list(Path(temp).rglob('*'))
-            assert executor.history_result['outputs'].get('3', {}) == {}, executor.history_result
-    print('V3_EXECUTION_OK nine nodes; upscale GPU boundary mocked; preview artifact verified; sink writes nothing')
+            assert history['outputs'].get('3', {}) == {}, history
+    print('V3_EXECUTION_OK scalar values verified, upscale GPU boundary mocked, preview verified, sink writes nothing')
 
 
 async def check_image_list_lazy_executor(mapping, module, prompt_server, asset_manager):
@@ -325,12 +336,11 @@ async def check_image_list_lazy_executor(mapping, module, prompt_server, asset_m
             raise AssertionError(f'End accepted unconnected literal text: {literal_text!r}')
     print('IMAGE_LIST_END_TEXT_INPUT_OK native forceInput; unconnected omitted; linked accepted; literals rejected')
     import folder_paths
-    scratch = Path(os.environ.get('TMPDIR', Path.home() / '.hermes/cache/scratch'))
     try:
         # Resolve genuine Comfy output/temp annotations against the pinned core,
         # not only the controlled folder_paths seam in unit tests.
         media = sys.modules[module.__name__ + '.api.orchestration.media_sync']
-        with tempfile.TemporaryDirectory(prefix='media-roots-', dir=scratch) as media_root:
+        with tempfile.TemporaryDirectory(prefix='media-roots-') as media_root:
             for kind in ('input', 'output', 'temp'):
                 source = Path(media_root) / kind / 'shared/ref.png'
                 source.parent.mkdir(parents=True)
@@ -342,15 +352,12 @@ async def check_image_list_lazy_executor(mapping, module, prompt_server, asset_m
                     refs = media._find_media_references({'1': {'inputs': {'image': f'shared/ref.png [{kind}]'}}})
                     assert len(refs) == 1
                     assert media._load_media_file_sync(refs[0])[0] == kind.encode()
-        with tempfile.TemporaryDirectory(prefix='image-list-lazy-', dir=scratch) as temp:
+        with tempfile.TemporaryDirectory(prefix='image-list-lazy-') as temp:
             with patch.object(folder_paths, 'temp_directory', temp), \
                  patch.object(image_list_nodes, 'run_image_list_job', fake_worker_results):
-                executor = execution.PromptExecutor(
-                    prompt_server, cache_args={'ram': 0, 'ram_inactive': 0}, asset_manager=asset_manager)
-                await asyncio.to_thread(executor.execute, graph, 'image-list-lazy', {}, valid[2])
-                assert executor.success, executor.status_messages
+                history = await execute_graph(prompt_server, asset_manager, graph, 'image-list-lazy', valid[2])
                 assert branch_calls == [], 'master evaluated the lazy per-image branch'
-                records = executor.history_result['outputs']['5']['images']
+                records = history['outputs']['5']['images']
                 assert len(records) == 3, records
                 for record in records:
                     preview = Path(temp) / record.get('subfolder', '') / record['filename']
@@ -373,7 +380,7 @@ async def main():
     extension = await module.comfy_entrypoint()
     classes = await extension.get_node_list()
     mapping = {cls.GET_SCHEMA().node_id: cls for cls in classes}
-    assert len(classes) == len(mapping) == len(BASELINE) + len(ADDED_NODES) == 12
+    assert len(classes) == len(mapping) == len(BASELINE) + len(ADDED_NODES)
     assert set(mapping) == set(BASELINE) | ADDED_NODES
     for node_id in ADDED_NODES:
         assert nodes.NODE_CLASS_MAPPINGS[node_id] is mapping[node_id]
@@ -417,6 +424,10 @@ async def main():
                         assert actual[1].get(key) == value, (node_id, name, key, actual)
             assert list(old_inputs) == list(new_inputs), (node_id, group, 'input order')
             for name, original in old_inputs.items():
+                # The V1 dropdowns used ComfyUI's live options, which change with core releases.
+                if node_id == 'UltimateSDUpscaleDistributed' and name in ('sampler_name', 'scheduler'):
+                    options = KSampler.SAMPLERS if name == 'sampler_name' else KSampler.SCHEDULERS
+                    original = [list(options), *original[1:]]
                 assert normalized_input(original) == normalized_input(new_inputs[name]), (node_id, name, original, new_inputs[name])
         for key in ('output', 'output_name', 'output_is_list', 'is_input_list', 'output_node', 'category', 'display_name'):
             assert old[key] == new[key], (node_id, key, old[key], new[key])

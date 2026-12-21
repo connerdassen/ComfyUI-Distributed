@@ -1,0 +1,5 @@
+# ComfyUI imports all JavaScript files under web, including test modules.
+/web/tests export-ignore
+/tests export-ignore
+/conftest.py export-ignore
+/.github export-ignore

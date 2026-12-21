@@ -22,6 +22,13 @@ describe("workerLifecycle URL wiring", () => {
         globalThis.window = originalWindow;
     });
 
+    it("uses the master origin for opted-in proxied controls", () => {
+        const worker = { id: "gpu 1", port: 8189, type: "remote", proxy_controls: true };
+        expect(getWorkerUrl({}, worker, "/prompt")).toBe(
+            "http://127.0.0.1:8190/distributed/worker_proxy/gpu%201/prompt"
+        );
+    });
+
     // URL variants are covered in urlUtils.test.js; keep the wrapper wiring here.
     it("forwards the worker and endpoint using window.location", () => {
         const worker = { id: "w1", port: 8189, type: "local" };

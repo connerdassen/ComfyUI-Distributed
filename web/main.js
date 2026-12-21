@@ -203,7 +203,6 @@ export class DistributedExtension {
         if (worker) {
             worker.enabled = enabled;
             this.state.updateWorker(workerId, { enabled });
-            this._emitWorkersChanged();
 
             // Immediately update status dot based on enabled state
             const statusDot = document.getElementById(`status-${workerId}`);
@@ -221,6 +220,8 @@ export class DistributedExtension {
         
         try {
             await this.api.updateWorker(workerId, { enabled });
+            // Catalog listeners read the enabled workers from the server.
+            if (worker) this._emitWorkersChanged();
         } catch (error) {
             this.log("Error updating worker: " + error.message, "error");
             // The backend kept the old state (e.g. a serverless worker without a

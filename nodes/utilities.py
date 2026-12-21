@@ -211,7 +211,7 @@ class DistributedModelName:
         workflow = info["workflow"]
         node = next((x for x in workflow["nodes"] if str(x.get("id")) == node_id), None)
         if node:
-            node["widgets_values"] = [values]
+            node["widgets_values"] = values if len(values) == 1 else [values]
 
     def log_input(self, text, unique_id=None, extra_pnginfo=None):
         values = []

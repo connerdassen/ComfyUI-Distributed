@@ -12,6 +12,8 @@ from .collector import DistributedCollectorNode as _CollectorRuntime, PER_GPU_OU
 from ..utils import transfer_codec as _transfer_codec
 from .distributed_upscale import UltimateSDUpscaleDistributed as _UpscaleRuntime
 from .image_list import DistributedImageListEnd, DistributedImageListStart, DistributedImageListGetValue
+from .prompt import DistributedGGUFGenerate, DistributedPromptFields
+from .scalar_transfer import DistributedPackValues, DistributedUnpackValues
 
 
 class DistributedSeed(io.ComfyNode):
@@ -225,4 +227,5 @@ class DistributedWorkerSink(io.ComfyNode):
 
 NODES = [DistributedCollector, DistributedSeed, DistributedModelName, DistributedValue,
          ImageBatchDivider, AudioBatchDivider, DistributedEmptyImage, UltimateSDUpscaleDistributed,
-         DistributedWorkerSink, DistributedImageListStart, DistributedImageListEnd, DistributedImageListGetValue]
+         DistributedWorkerSink, DistributedImageListStart, DistributedImageListEnd, DistributedImageListGetValue,
+         DistributedPackValues, DistributedUnpackValues, DistributedGGUFGenerate, DistributedPromptFields]

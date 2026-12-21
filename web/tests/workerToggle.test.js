@@ -51,4 +51,15 @@ describe("worker enable toggle", () => {
         expect(extension.state.updateWorker).toHaveBeenLastCalledWith("w2", { enabled: true });
         expect(extension.app.extensionManager.toast.add).not.toHaveBeenCalled();
     });
+
+    it("notifies catalog listeners after the enabled state is saved", async () => {
+        const worker = { id: "w2", enabled: false };
+        let save;
+        const extension = makeExtension(worker, () => new Promise(resolve => { save = resolve; }));
+        const update = DistributedExtension.prototype.updateWorkerEnabled.call(extension, "w2", true);
+        expect(extension._emitWorkersChanged).not.toHaveBeenCalled();
+        save();
+        await update;
+        expect(extension._emitWorkersChanged).toHaveBeenCalledTimes(1);
+    });
 });

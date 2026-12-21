@@ -1,0 +1,13 @@
+{
+  "categories": {
+    "checkpoints": {},
+    "diffusion_models": {},
+    "text_encoders": {},
+    "vae": {},
+    "loras": {},
+    "controlnet": {},
+    "upscale_models": {},
+    "llm": {"folder": "LLM", "extensions": [".gguf"]},
+    "system_prompt": {"folder": "LLM", "extensions": [".txt", ".md"]}
+  }
+}
